@@ -18,7 +18,6 @@ package net.sourceforge.tess4j.util;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.JarURLConnection;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -29,6 +28,7 @@ import java.util.jar.JarFile;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryFlag;
 import java.nio.file.attribute.AclEntryPermission;
@@ -41,11 +41,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.HexFormat;
 import java.util.List;
 
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.function.IOSupplier;
 import org.jboss.vfs.VFS;
 import org.jboss.vfs.VirtualFile;
 import org.slf4j.LoggerFactory;
@@ -66,9 +65,6 @@ public class LoadLibs {
 
     private static final String VFS_PROTOCOL = "vfs";
     private static final String JNA_LIBRARY_PATH = "jna.library.path";
-    private static final String PREFIX = "tess4j_";
-    // Expected SHA-256 hash of the bundled resource libtesseract556.dll
-    private static final String EXPECTED_SHA256 = "5d71a98062836345788ee224e65970eb28e408c8d98d7418c3c3e1e3205a37ce";
 
     /**
      * Native library name.
@@ -78,9 +74,14 @@ public class LoadLibs {
 
     private static final org.slf4j.Logger logger = LoggerFactory.getLogger(new LoggHelper().toString());
 
+    /**
+     * Private extraction directory of this JVM, accessible by the current user
+     * only, or <code>null</code> if it could not be created.
+     */
+    public static final String TESS4J_TEMP_DIR = createTempDir();
+
     static {
         System.setProperty("jna.encoding", "UTF8");
-        ReliableTempCleanup.cleanupStaleDirectories(); // delete stale tess4j temp directories
         String resourcePrefix = Platform.RESOURCE_PREFIX;
         File targetTempFolder = extractTessResources(resourcePrefix);
         if (targetTempFolder != null && targetTempFolder.exists()) {
@@ -124,32 +125,27 @@ public class LoadLibs {
     }
 
     /**
-     * Extracts tesseract resources to temp folder.
+     * Extracts tesseract resources to temp folder. Files already extracted by
+     * this JVM are reused.
      *
      * @param resourceName name of file or directory
-     * @return target path, which could be file or directory
+     * @return target path, which could be file or directory, or
+     * <code>null</code> if no secure temp folder is available
      */
     public static synchronized File extractTessResources(String resourceName) {
-        File targetPath = null;
+        if (TESS4J_TEMP_DIR == null) {
+            return null;
+        }
+
+        File targetPath = new File(TESS4J_TEMP_DIR, resourceName);
 
         try {
-            Path tess4jTempDir;
-
-            if (System.getProperty("os.name").toLowerCase().contains("win")) {
-                tess4jTempDir = createWindowsRestrictedTempDir(PREFIX);
-            } else {
-                tess4jTempDir = Files.createTempDirectory(PREFIX, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-            }
-
-            ReliableTempCleanup.registerForCleanup(tess4jTempDir);
-            targetPath = new File(tess4jTempDir.toFile(), resourceName);
-
             Enumeration<URL> resources = LoadLibs.class.getClassLoader().getResources(resourceName);
             while (resources.hasMoreElements()) {
                 URL resourceUrl = resources.nextElement();
                 copyResources(resourceUrl, targetPath);
             }
-        } catch (IOException | URISyntaxException | NoSuchAlgorithmException e) {
+        } catch (IOException | URISyntaxException e) {
             logger.warn(e.getMessage(), e);
         }
 
@@ -163,7 +159,7 @@ public class LoadLibs {
      * @param targetPath
      * @return
      */
-    static void copyResources(URL resourceUrl, File targetPath) throws IOException, URISyntaxException, NoSuchAlgorithmException {
+    static void copyResources(URL resourceUrl, File targetPath) throws IOException, URISyntaxException {
         if (resourceUrl == null) {
             return;
         }
@@ -184,22 +180,10 @@ public class LoadLibs {
                 for (File resourceFile : FileUtils.listFiles(file, null, true)) {
                     int index = resourceFile.getPath().lastIndexOf(targetPath.getName()) + targetPath.getName().length();
                     File targetFile = new File(targetPath, resourceFile.getPath().substring(index));
-                    if (resourceFile.isFile()) {
-                        FileUtils.copyFile(resourceFile, targetFile, true);
-                        if (targetFile.getName().equals(LIB_NAME + ".dll")) {
-                            // Verify integrity of the file *on disk*
-                            String actualHash = computeSha256(targetFile.toPath());
-                            if (!EXPECTED_SHA256.equalsIgnoreCase(actualHash)) {
-                                Files.deleteIfExists(targetFile.toPath());
-                                throw new SecurityException("Integrity check failed! Expected: " + EXPECTED_SHA256 + ", got: " + actualHash);
-                            }
-                        }
-                    }
+                    extractFile(() -> Files.newInputStream(resourceFile.toPath()), resourceFile.length(), targetFile);
                 }
             } else {
-                if (!targetPath.exists() || targetPath.length() != file.length() || targetPath.lastModified() != file.lastModified()) {
-                    FileUtils.copyFile(file, targetPath, true);
-                }
+                extractFile(() -> Files.newInputStream(file.toPath()), file.length(), targetPath);
             }
         }
     }
@@ -231,15 +215,14 @@ public class LoadLibs {
                 if (jarEntryName.startsWith(jarConnectionEntryName)) {
                     String filename = jarEntryName.substring(jarConnectionEntryName.length());
                     File targetFile = new File(destPath, filename);
+                    if (!targetFile.toPath().normalize().startsWith(destPath.toPath().normalize())) {
+                        throw new IOException("Entry is outside of the target folder: " + jarEntryName);
+                    }
 
                     if (jarEntry.isDirectory()) {
                         targetFile.mkdirs();
                     } else {
-                        if (!targetFile.exists() || targetFile.length() != jarEntry.getSize()) {
-                            try (InputStream is = jarFile.getInputStream(jarEntry); OutputStream out = FileUtils.openOutputStream(targetFile)) {
-                                IOUtils.copy(is, out);
-                            }
-                        }
+                        extractFile(() -> jarFile.getInputStream(jarEntry), jarEntry.getSize(), targetFile);
                     }
                 }
             }
@@ -270,31 +253,77 @@ public class LoadLibs {
             }
         } else {
             File targetFile = new File(targetFolder, virtualFileOrFolder.getName());
-            if (!targetFile.exists() || targetFile.length() != virtualFileOrFolder.getSize()) {
-                FileUtils.copyURLToFile(virtualFileOrFolder.asFileURL(), targetFile);
-            }
+            extractFile(virtualFileOrFolder::openStream, virtualFileOrFolder.getSize(), targetFile);
         }
     }
 
     /**
-     * Computes the SHA-256 hash of a file.
+     * Extracts a single file and verifies that the content on disk matches its
+     * source. A file already extracted with the same size is kept.
      *
-     * @param file
-     * @return
+     * @param source
+     * @param size size of the source
+     * @param targetFile
      * @throws IOException
-     * @throws NoSuchAlgorithmException
      */
-    private static String computeSha256(Path file) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream fis = Files.newInputStream(file); DigestInputStream dis = new DigestInputStream(fis, digest)) {
-            byte[] buffer = new byte[8192];
+    private static void extractFile(IOSupplier<InputStream> source, long size, File targetFile) throws IOException {
+        if (targetFile.isFile() && targetFile.length() == size) {
+            return;
+        }
+
+        Path target = targetFile.toPath();
+        Files.createDirectories(target.getParent());
+
+        MessageDigest sourceDigest = newSha256();
+        try (InputStream is = new DigestInputStream(source.get(), sourceDigest)) {
+            Files.copy(is, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        if (!MessageDigest.isEqual(sourceDigest.digest(), computeSha256(target))) {
+            Files.deleteIfExists(target);
+            throw new IOException("Integrity check failed for " + target);
+        }
+    }
+
+    private static byte[] computeSha256(Path file) throws IOException {
+        MessageDigest digest = newSha256();
+        byte[] buffer = new byte[8192];
+        try (InputStream is = Files.newInputStream(file)) {
             int bytesRead;
-            while ((bytesRead = dis.read(buffer)) != -1) {
-                // Reading stream updates the digest
+            while ((bytesRead = is.read(buffer)) != -1) {
                 digest.update(buffer, 0, bytesRead);
             }
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return digest.digest();
+    }
+
+    private static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required on every Java platform", e);
+        }
+    }
+
+    /**
+     * Creates the extraction directory of this JVM and removes the ones left
+     * behind by JVMs that have exited.
+     *
+     * @return directory path, or <code>null</code> if it could not be created
+     */
+    private static String createTempDir() {
+        try {
+            String prefix = ReliableTempCleanup.JVM_PREFIX;
+            Path tempDir = Platform.isWindows()
+                    ? createWindowsRestrictedTempDir(prefix)
+                    : Files.createTempDirectory(prefix, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            ReliableTempCleanup.registerForCleanup(tempDir);
+            ReliableTempCleanup.cleanupStaleDirectories(tempDir);
+            return tempDir.toString();
+        } catch (IOException e) {
+            logger.warn("Could not create a secure temp directory; bundled resources will not be extracted", e);
+            return null;
+        }
     }
 
     /**
