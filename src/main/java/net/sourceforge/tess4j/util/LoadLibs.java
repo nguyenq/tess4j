@@ -26,6 +26,23 @@ import java.net.URLConnection;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
@@ -49,18 +66,21 @@ public class LoadLibs {
 
     private static final String VFS_PROTOCOL = "vfs";
     private static final String JNA_LIBRARY_PATH = "jna.library.path";
-    public static final String TESS4J_TEMP_DIR = new File(System.getProperty("java.io.tmpdir"), "tess4j").getPath();
+    private static final String PREFIX = "tess4j_";
+    // Expected SHA-256 hash of the bundled resource libtesseract556.dll
+    private static final String EXPECTED_SHA256 = "5d71a98062836345788ee224e65970eb28e408c8d98d7418c3c3e1e3205a37ce";
 
     /**
      * Native library name.
      */
-    public static final String LIB_NAME = "libtesseract555";
+    public static final String LIB_NAME = "libtesseract556";
     public static final String LIB_NAME_NON_WIN = "tesseract";
 
     private static final org.slf4j.Logger logger = LoggerFactory.getLogger(new LoggHelper().toString());
 
     static {
         System.setProperty("jna.encoding", "UTF8");
+        ReliableTempCleanup.cleanupStaleDirectories(); // delete stale tess4j temp directories
         String resourcePrefix = Platform.RESOURCE_PREFIX;
         File targetTempFolder = extractTessResources(resourcePrefix);
         if (targetTempFolder != null && targetTempFolder.exists()) {
@@ -79,7 +99,7 @@ public class LoadLibs {
                 System.setProperty(JNA_LIBRARY_PATH, "/opt/homebrew/lib");
             } else {
                 System.setProperty(JNA_LIBRARY_PATH, userCustomizedPath + File.pathSeparator + "/opt/homebrew/lib");
-            }       
+            }
         }
     }
 
@@ -113,14 +133,23 @@ public class LoadLibs {
         File targetPath = null;
 
         try {
-            targetPath = new File(TESS4J_TEMP_DIR, resourceName);
+            Path tess4jTempDir;
+
+            if (System.getProperty("os.name").toLowerCase().contains("win")) {
+                tess4jTempDir = createWindowsRestrictedTempDir(PREFIX);
+            } else {
+                tess4jTempDir = Files.createTempDirectory(PREFIX, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            }
+
+            ReliableTempCleanup.registerForCleanup(tess4jTempDir);
+            targetPath = new File(tess4jTempDir.toFile(), resourceName);
 
             Enumeration<URL> resources = LoadLibs.class.getClassLoader().getResources(resourceName);
             while (resources.hasMoreElements()) {
                 URL resourceUrl = resources.nextElement();
                 copyResources(resourceUrl, targetPath);
             }
-        } catch (IOException | URISyntaxException e) {
+        } catch (IOException | URISyntaxException | NoSuchAlgorithmException e) {
             logger.warn(e.getMessage(), e);
         }
 
@@ -134,7 +163,7 @@ public class LoadLibs {
      * @param targetPath
      * @return
      */
-    static void copyResources(URL resourceUrl, File targetPath) throws IOException, URISyntaxException {
+    static void copyResources(URL resourceUrl, File targetPath) throws IOException, URISyntaxException, NoSuchAlgorithmException {
         if (resourceUrl == null) {
             return;
         }
@@ -144,8 +173,8 @@ public class LoadLibs {
         /**
          * Copy resources either from inside jar or from project folder.
          */
-        if (urlConnection instanceof JarURLConnection) {
-            copyJarResourceToPath((JarURLConnection) urlConnection, targetPath);
+        if (urlConnection instanceof JarURLConnection jarURLConnection) {
+            copyJarResourceToPath(jarURLConnection, targetPath);
         } else if (VFS_PROTOCOL.equals(resourceUrl.getProtocol())) {
             VirtualFile virtualFileOrFolder = VFS.getChild(resourceUrl.toURI());
             copyFromWarToFolder(virtualFileOrFolder, targetPath);
@@ -155,9 +184,15 @@ public class LoadLibs {
                 for (File resourceFile : FileUtils.listFiles(file, null, true)) {
                     int index = resourceFile.getPath().lastIndexOf(targetPath.getName()) + targetPath.getName().length();
                     File targetFile = new File(targetPath, resourceFile.getPath().substring(index));
-                    if (!targetFile.exists() || targetFile.length() != resourceFile.length() || targetFile.lastModified() != resourceFile.lastModified()) {
-                        if (resourceFile.isFile()) {
-                            FileUtils.copyFile(resourceFile, targetFile, true);
+                    if (resourceFile.isFile()) {
+                        FileUtils.copyFile(resourceFile, targetFile, true);
+                        if (targetFile.getName().equals(LIB_NAME + ".dll")) {
+                            // Verify integrity of the file *on disk*
+                            String actualHash = computeSha256(targetFile.toPath());
+                            if (!EXPECTED_SHA256.equalsIgnoreCase(actualHash)) {
+                                Files.deleteIfExists(targetFile.toPath());
+                                throw new SecurityException("Integrity check failed! Expected: " + EXPECTED_SHA256 + ", got: " + actualHash);
+                            }
                         }
                     }
                 }
@@ -201,8 +236,7 @@ public class LoadLibs {
                         targetFile.mkdirs();
                     } else {
                         if (!targetFile.exists() || targetFile.length() != jarEntry.getSize()) {
-                            try (InputStream is = jarFile.getInputStream(jarEntry);
-                                    OutputStream out = FileUtils.openOutputStream(targetFile)) {
+                            try (InputStream is = jarFile.getInputStream(jarEntry); OutputStream out = FileUtils.openOutputStream(targetFile)) {
                                 IOUtils.copy(is, out);
                             }
                         }
@@ -240,5 +274,66 @@ public class LoadLibs {
                 FileUtils.copyURLToFile(virtualFileOrFolder.asFileURL(), targetFile);
             }
         }
+    }
+
+    /**
+     * Computes the SHA-256 hash of a file.
+     *
+     * @param file
+     * @return
+     * @throws IOException
+     * @throws NoSuchAlgorithmException
+     */
+    private static String computeSha256(Path file) throws IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream fis = Files.newInputStream(file); DigestInputStream dis = new DigestInputStream(fis, digest)) {
+            byte[] buffer = new byte[8192];
+            int bytesRead;
+            while ((bytesRead = dis.read(buffer)) != -1) {
+                // Reading stream updates the digest
+                digest.update(buffer, 0, bytesRead);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /**
+     * Creates directory atomically with the restricted ACL.
+     *
+     * @param prefix
+     * @return
+     * @throws IOException
+     */
+    private static Path createWindowsRestrictedTempDir(String prefix) throws IOException {
+        // 1. Identify the current user running the JVM
+        String currentUserName = System.getProperty("user.name");
+        UserPrincipal owner = FileSystems.getDefault()
+                .getUserPrincipalLookupService()
+                .lookupPrincipalByName(currentUserName);
+
+        // 2. Build an ACL entry granting full control only to the owner, inherited by child files
+        AclEntry ownerFullControl = AclEntry.newBuilder()
+                .setType(AclEntryType.ALLOW)
+                .setPrincipal(owner)
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class))
+                .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT)
+                .build();
+
+        // 3. Wrap the single-entry list in a FileAttribute ("acl:acl")
+        // Providing an explicit ACL automatically prevents inheriting parent folder permissions
+        FileAttribute<List<AclEntry>> aclAttribute = new FileAttribute<>() {
+            @Override
+            public String name() {
+                return "acl:acl";
+            }
+
+            @Override
+            public List<AclEntry> value() {
+                return Collections.singletonList(ownerFullControl);
+            }
+        };
+
+        // 4. Atomically create the directory with the restricted ACL
+        return Files.createTempDirectory(prefix, aclAttribute);
     }
 }
