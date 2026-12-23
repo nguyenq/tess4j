@@ -1,6 +1,7 @@
 package net.sourceforge.tess4j.util;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.DirectoryIteratorException;
@@ -13,6 +14,7 @@ import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -68,7 +70,7 @@ class ReliableTempCleanup {
             throw new IOException("Could not acquire lock on temp directory: " + tempDir);
         }
 
-        // Shutdown hook deletes immediately on Linux/macOS (and deletes unlocked files on Windows)
+        // Shutdown hook deletes immediately on Linux/macOS (on Windows the next JVM removes the loaded .dll)
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 lock.release();
@@ -101,17 +103,33 @@ class ReliableTempCleanup {
         }
     }
 
+    /**
+     * Deletes the lock file last, and only once everything else is gone, so
+     * that a partially deleted directory is still recognized as abandoned.
+     */
     private static void deleteRecursively(Path root) {
-        if (!Files.exists(root)) return;
+        Path lockFile = root.resolve(LOCK_FILE_NAME);
         try (Stream<Path> walk = Files.walk(root)) {
-            walk.sorted(Comparator.reverseOrder()) // Delete children before parent directories
-                .forEach(path -> {
-                    try {
-                        Files.deleteIfExists(path);
-                    } catch (IOException ignored) {
-                        // Expected on Windows if the .dll is still mapped in memory at exit
-                    }
-                });
-        } catch (IOException ignored) {}
+            List<Path> contents = walk
+                    .filter(path -> !path.equals(root) && !path.equals(lockFile))
+                    .sorted(Comparator.reverseOrder()) // Children before parent directories
+                    .toList();
+
+            boolean emptied = true;
+            for (Path path : contents) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    emptied = false; // Expected on Windows while the .dll is still loaded
+                }
+            }
+
+            if (emptied) {
+                Files.deleteIfExists(lockFile);
+                Files.deleteIfExists(root);
+            }
+        } catch (IOException | UncheckedIOException ignored) {
+            // Best-effort cleanup; another JVM may be deleting the same directory
+        }
     }
 }
