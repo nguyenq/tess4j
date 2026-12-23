@@ -60,6 +60,7 @@ import net.sourceforge.tess4j.TessAPI;
  * @author O.J. Sousa Rodrigues
  * @author Quan Nguyen
  * @author itsura
+ * @author Noureddin Lutfi
  */
 public class LoadLibs {
 
@@ -170,7 +171,7 @@ public class LoadLibs {
          * Copy resources either from inside jar or from project folder.
          */
         if (urlConnection instanceof JarURLConnection jarURLConnection) {
-            copyJarResourceToPath(jarURLConnection, targetPath);
+            copyJarResourceToDirectory(jarURLConnection, targetPath);
         } else if (VFS_PROTOCOL.equals(resourceUrl.getProtocol())) {
             VirtualFile virtualFileOrFolder = VFS.getChild(resourceUrl.toURI());
             copyFromWarToFolder(virtualFileOrFolder, targetPath);
@@ -190,12 +191,12 @@ public class LoadLibs {
 
     /**
      * Copies resources from the jar file of the current thread and extract it
-     * to the destination path.
+     * to the destination directory.
      *
      * @param jarConnection
-     * @param destPath destination file or directory
+     * @param destDir destination directory
      */
-    static void copyJarResourceToPath(JarURLConnection jarConnection, File destPath) {
+    static void copyJarResourceToDirectory(JarURLConnection jarConnection, File destDir) {
         try (JarFile jarFile = jarConnection.getJarFile()) {
             String jarConnectionEntryName = jarConnection.getEntryName();
             if (!jarConnectionEntryName.endsWith("/")) {
@@ -214,8 +215,8 @@ public class LoadLibs {
                  */
                 if (jarEntryName.startsWith(jarConnectionEntryName)) {
                     String filename = jarEntryName.substring(jarConnectionEntryName.length());
-                    File targetFile = new File(destPath, filename);
-                    if (!targetFile.toPath().normalize().startsWith(destPath.toPath().normalize())) {
+                    File targetFile = new File(destDir, filename);
+                    if (!targetFile.toPath().normalize().startsWith(destDir.toPath().normalize())) {
                         throw new IOException("Entry is outside of the target folder: " + jarEntryName);
                     }
 

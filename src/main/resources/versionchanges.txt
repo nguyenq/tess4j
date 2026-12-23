@@ -299,4 +299,4 @@ Version 5.22.0 (8 December 2026)
 
 Version 5.23.0 (21 December 2026)
 - Upgrade to Tesseract 5.5.6
-- Address CWE-427 (Uncontrolled Search Path Element) vulnerability
+- Fix CWE-427 (Uncontrolled Search Path Element) vulnerability
