@@ -171,6 +171,7 @@ public class LoadLibs {
          * Copy resources either from inside jar or from project folder.
          */
         if (urlConnection instanceof JarURLConnection jarURLConnection) {
+            jarURLConnection.setUseCaches(false); // Do not close a JarFile shared with other code
             copyJarResourceToDirectory(jarURLConnection, targetPath);
         } else if (VFS_PROTOCOL.equals(resourceUrl.getProtocol())) {
             VirtualFile virtualFileOrFolder = VFS.getChild(resourceUrl.toURI());

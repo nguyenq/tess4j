@@ -6,11 +6,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.JarURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 
 import com.sun.jna.Platform;
@@ -19,9 +21,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 public class LoadLibsTest {
@@ -61,6 +65,15 @@ public class LoadLibsTest {
         Path target = dir.resolve("out").resolve("native");
         LoadLibs.copyJarResourceToDirectory(openJar(dir, "native/sub/lib.so"), target.toFile());
         assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(target.resolve("sub").resolve("lib.so")));
+    }
+
+    @Test
+    public void jarFileUsedByOtherCodeStaysOpen() throws IOException {
+        String resource = "com/sun/jna/win32-x86-64"; // any folder inside a JAR
+        URL url = LoadLibs.class.getClassLoader().getResource(resource);
+        JarFile shared = ((JarURLConnection) url.openConnection()).getJarFile();
+        assertTrue(LoadLibs.extractTessResources(resource).exists());
+        assertDoesNotThrow(shared::entries);
     }
 
     @Test
