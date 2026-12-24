@@ -25,8 +25,8 @@ import java.net.URLConnection;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.AclEntry;
@@ -74,6 +74,13 @@ public class LoadLibs {
     public static final String LIB_NAME_NON_WIN = "tesseract";
 
     private static final org.slf4j.Logger logger = LoggerFactory.getLogger(new LoggHelper().toString());
+
+    private static final int MAX_TEMP_DIR_ATTEMPTS = 10;
+
+    /**
+     * Account running this JVM, set when the temp directory is created.
+     */
+    private static UserPrincipal tempDirOwner;
 
     /**
      * Private extraction directory of this JVM, accessible by the current user
@@ -138,6 +145,13 @@ public class LoadLibs {
             return null;
         }
 
+        try {
+            ensureTempDirIsPrivate();
+        } catch (IOException e) {
+            logger.warn("The temp directory cannot be used", e);
+            return null;
+        }
+
         File targetPath = new File(TESS4J_TEMP_DIR, resourceName);
 
         try {
@@ -171,16 +185,19 @@ public class LoadLibs {
          * Copy resources either from inside jar or from project folder.
          */
         if (urlConnection instanceof JarURLConnection jarURLConnection) {
+            jarURLConnection.setUseCaches(false); // Do not close a JarFile shared with other code
             copyJarResourceToDirectory(jarURLConnection, targetPath);
         } else if (VFS_PROTOCOL.equals(resourceUrl.getProtocol())) {
             VirtualFile virtualFileOrFolder = VFS.getChild(resourceUrl.toURI());
             copyFromWarToFolder(virtualFileOrFolder, targetPath);
         } else {
-            File file = new File(resourceUrl.getPath());
+            File file = FileUtils.toFile(resourceUrl); // decodes characters such as spaces
+            if (file == null) {
+                throw new IOException("Unsupported resource location: " + resourceUrl);
+            }
             if (file.isDirectory()) {
                 for (File resourceFile : FileUtils.listFiles(file, null, true)) {
-                    int index = resourceFile.getPath().lastIndexOf(targetPath.getName()) + targetPath.getName().length();
-                    File targetFile = new File(targetPath, resourceFile.getPath().substring(index));
+                    File targetFile = targetPath.toPath().resolve(file.toPath().relativize(resourceFile.toPath())).toFile();
                     extractFile(() -> Files.newInputStream(resourceFile.toPath()), resourceFile.length(), targetFile);
                 }
             } else {
@@ -314,13 +331,15 @@ public class LoadLibs {
      */
     private static String createTempDir() {
         try {
-            String prefix = ReliableTempCleanup.JVM_PREFIX;
-            Path tempDir = Platform.isWindows()
-                    ? createWindowsRestrictedTempDir(prefix)
-                    : Files.createTempDirectory(prefix, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-            ReliableTempCleanup.registerForCleanup(tempDir);
-            ReliableTempCleanup.cleanupStaleDirectories(tempDir);
-            return tempDir.toString();
+            tempDirOwner = getCurrentUser();
+            for (int i = 0; i < MAX_TEMP_DIR_ATTEMPTS; i++) {
+                Path tempDir = Files.createTempDirectory(ReliableTempCleanup.JVM_PREFIX, ownerOnly(tempDirOwner));
+                if (ReliableTempCleanup.registerForCleanup(tempDir)) {
+                    ReliableTempCleanup.cleanupStaleDirectories(tempDir);
+                    return tempDir.toString();
+                }
+            }
+            throw new IOException("Other JVMs deleted every new temp directory");
         } catch (IOException e) {
             logger.warn("Could not create a secure temp directory; bundled resources will not be extracted", e);
             return null;
@@ -328,20 +347,53 @@ public class LoadLibs {
     }
 
     /**
-     * Creates directory atomically with the restricted ACL.
+     * Creates the temp directory again if the system has cleaned it up, e.g. in
+     * a JVM running for weeks, and rejects one that another user has created
+     * under its name since then.
      *
-     * @param prefix
+     * @throws IOException if the directory is not private to this JVM
+     */
+    private static void ensureTempDirIsPrivate() throws IOException {
+        Path tempDir = Path.of(TESS4J_TEMP_DIR);
+        if (Files.notExists(tempDir, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectory(tempDir, ownerOnly(tempDirOwner));
+            if (!ReliableTempCleanup.registerForCleanup(tempDir)) {
+                throw new IOException("Another JVM deleted " + tempDir);
+            }
+        } else if (!ReliableTempCleanup.isOwnedDirectory(tempDir, tempDirOwner)) {
+            throw new IOException("Another user replaced " + tempDir);
+        }
+    }
+
+    /**
+     * Gets the account running this JVM from the owner of a new file, because
+     * "user.name" is not always a valid account name, e.g. in a Windows service.
+     *
      * @return
      * @throws IOException
      */
-    private static Path createWindowsRestrictedTempDir(String prefix) throws IOException {
-        // 1. Identify the current user running the JVM
-        String currentUserName = System.getProperty("user.name");
-        UserPrincipal owner = FileSystems.getDefault()
-                .getUserPrincipalLookupService()
-                .lookupPrincipalByName(currentUserName);
+    static UserPrincipal getCurrentUser() throws IOException {
+        Path probe = Files.createTempFile(ReliableTempCleanup.JVM_PREFIX, null);
+        try {
+            return Files.getOwner(probe);
+        } finally {
+            Files.delete(probe);
+        }
+    }
 
-        // 2. Build an ACL entry granting full control only to the owner, inherited by child files
+    /**
+     * Permissions with which a directory is created atomically, so that it is
+     * never accessible by other users.
+     *
+     * @param owner
+     * @return
+     */
+    private static FileAttribute<?> ownerOnly(UserPrincipal owner) {
+        if (!Platform.isWindows()) {
+            return PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
+        }
+
+        // 1. Build an ACL entry granting full control only to the owner, inherited by child files
         AclEntry ownerFullControl = AclEntry.newBuilder()
                 .setType(AclEntryType.ALLOW)
                 .setPrincipal(owner)
@@ -349,9 +401,9 @@ public class LoadLibs {
                 .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT)
                 .build();
 
-        // 3. Wrap the single-entry list in a FileAttribute ("acl:acl")
+        // 2. Wrap the single-entry list in a FileAttribute ("acl:acl")
         // Providing an explicit ACL automatically prevents inheriting parent folder permissions
-        FileAttribute<List<AclEntry>> aclAttribute = new FileAttribute<>() {
+        return new FileAttribute<List<AclEntry>>() {
             @Override
             public String name() {
                 return "acl:acl";
@@ -362,8 +414,5 @@ public class LoadLibs {
                 return Collections.singletonList(ownerFullControl);
             }
         };
-
-        // 4. Atomically create the directory with the restricted ACL
-        return Files.createTempDirectory(prefix, aclAttribute);
     }
 }

@@ -19,6 +19,7 @@ import com.recognition.software.jdeskew.ImageDeskew;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import javax.imageio.IIOImage;
@@ -150,9 +151,10 @@ public class ImageIOHelperTest {
         File imageFile2 = new File(TEST_RESOURCES_DATA_PATH, "eurotext_deskew.png"); // filesize: 204,383 bytes
         File[] inputImages = {imageFile1, imageFile2};
         File outputTiff = new File(TEST_RESOURCES_RESULTS_PATH, "mergedTiff.tif");
-        long expResult = 66522853L; // filesize: 66,522,853 bytes
+        Files.write(outputTiff.toPath(), new byte[1_000_000]); // a larger file from an earlier run
         ImageIOHelper.mergeTiff(inputImages, outputTiff);
-        assertEquals(expResult, outputTiff.length());
+        assertEquals(2, ImageIOHelper.getIIOImageList(outputTiff).size());
+        assertTrue(outputTiff.length() < 1_000_000);
     }
 
     /**

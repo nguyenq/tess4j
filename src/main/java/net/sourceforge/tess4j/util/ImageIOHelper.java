@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Hashtable;
@@ -471,6 +472,9 @@ public class ImageIOHelper {
         ImageWriteParam tiffWriteParam = writer.getDefaultWriteParam();
 //        tiffWriteParam.setCompressionMode(ImageWriteParam.MODE_DISABLED); // commented out to preserve original sizes
 
+        // An existing file is overwritten but not shortened by ImageIO
+        Files.write(outputTiff.toPath(), new byte[0]);
+
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(outputTiff)) {
             writer.setOutput(ios);
             writer.prepareWriteSequence(null);
@@ -571,6 +575,9 @@ public class ImageIOHelper {
             tiffWriteParam.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
             tiffWriteParam.setCompressionType(compressionType);
         }
+
+        // An existing file is overwritten but not shortened by ImageIO
+        Files.write(outputTiff.toPath(), new byte[0]);
 
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(outputTiff)) {
             writer.setOutput(ios);
