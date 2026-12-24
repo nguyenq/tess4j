@@ -4,8 +4,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+
+import com.sun.jna.Platform;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 public class ReliableTempCleanupTest {
 
@@ -54,6 +58,30 @@ public class ReliableTempCleanupTest {
         Files.setLastModifiedTime(crashed, FileTime.from(Instant.now().minus(Duration.ofDays(1))));
         ReliableTempCleanup.cleanupStaleDirectories(currentDir);
         assertFalse(Files.exists(crashed));
+    }
+
+    /**
+     * On Windows a loaded library cannot be deleted until its JVM has exited.
+     * A read-only folder has the same effect here.
+     */
+    @Test
+    public void retriesDirectoryThatCouldNotBeFullyDeleted() throws IOException {
+        assumeFalse(Platform.isWindows());
+        Path stale = createDir("tess4j_0_0_inUse", true);
+        Path nativeDir = Files.createDirectory(stale.resolve("native"));
+        Files.createFile(nativeDir.resolve("loaded.dll"));
+
+        Files.setPosixFilePermissions(nativeDir, PosixFilePermissions.fromString("r-x------"));
+        assumeFalse(Files.isWritable(nativeDir), "running as root");
+        try {
+            ReliableTempCleanup.cleanupStaleDirectories(currentDir);
+            assertTrue(Files.exists(stale.resolve(".in_use.lock")));
+        } finally {
+            Files.setPosixFilePermissions(nativeDir, PosixFilePermissions.fromString("rwx------"));
+        }
+
+        ReliableTempCleanup.cleanupStaleDirectories(currentDir);
+        assertFalse(Files.exists(stale));
     }
 
     private Path createDir(String name, boolean withLockFile) throws IOException {
