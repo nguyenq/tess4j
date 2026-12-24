@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.JarURLConnection;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,6 +93,17 @@ public class LoadLibsTest {
 
         assertEquals(first, LoadLibs.extractTessResources("tessdata"));
         assertEquals(marker, Files.getLastModifiedTime(file));
+    }
+
+    @Test
+    public void filesAreExtractedFromFolderWithSpace(@TempDir Path dir) throws IOException, URISyntaxException {
+        Path source = dir.resolve("my app").resolve("data");
+        Files.createDirectories(source.resolve("sub"));
+        Files.write(source.resolve("sub").resolve("data.txt"), new byte[]{1, 2, 3});
+
+        Path target = dir.resolve("out").resolve("data");
+        LoadLibs.copyResources(source.toUri().toURL(), target.toFile());
+        assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(target.resolve("sub").resolve("data.txt")));
     }
 
     @Test

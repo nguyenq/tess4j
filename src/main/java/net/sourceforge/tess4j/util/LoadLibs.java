@@ -191,11 +191,13 @@ public class LoadLibs {
             VirtualFile virtualFileOrFolder = VFS.getChild(resourceUrl.toURI());
             copyFromWarToFolder(virtualFileOrFolder, targetPath);
         } else {
-            File file = new File(resourceUrl.getPath());
+            File file = FileUtils.toFile(resourceUrl); // decodes characters such as spaces
+            if (file == null) {
+                throw new IOException("Unsupported resource location: " + resourceUrl);
+            }
             if (file.isDirectory()) {
                 for (File resourceFile : FileUtils.listFiles(file, null, true)) {
-                    int index = resourceFile.getPath().lastIndexOf(targetPath.getName()) + targetPath.getName().length();
-                    File targetFile = new File(targetPath, resourceFile.getPath().substring(index));
+                    File targetFile = targetPath.toPath().resolve(file.toPath().relativize(resourceFile.toPath())).toFile();
                     extractFile(() -> Files.newInputStream(resourceFile.toPath()), resourceFile.length(), targetFile);
                 }
             } else {
