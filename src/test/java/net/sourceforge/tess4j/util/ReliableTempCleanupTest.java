@@ -3,10 +3,7 @@ package net.sourceforge.tess4j.util;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.time.Duration;
-import java.time.Instant;
 
 import com.sun.jna.Platform;
 
@@ -46,18 +43,19 @@ public class ReliableTempCleanupTest {
     }
 
     @Test
-    public void keepsDirectoryStillBeingCreated() throws IOException {
+    public void directoryDeletedBeforeItWasLockedIsReported() throws IOException {
         Path starting = createDir("tess4j_0_0_starting", false);
         ReliableTempCleanup.cleanupStaleDirectories(currentDir);
-        assertTrue(Files.exists(starting));
+        assertFalse(Files.exists(starting));
+        assertFalse(ReliableTempCleanup.registerForCleanup(starting));
     }
 
     @Test
-    public void deletesOldDirectoryWithoutLockFile() throws IOException {
-        Path crashed = createDir("tess4j_0_0_crashed", false);
-        Files.setLastModifiedTime(crashed, FileTime.from(Instant.now().minus(Duration.ofDays(1))));
+    public void keepsFilesOfDirectoryWithoutLockFile() throws IOException {
+        Path unknown = createDir("tess4j_0_0_unknown", false);
+        Path file = Files.createFile(unknown.resolve("file"));
         ReliableTempCleanup.cleanupStaleDirectories(currentDir);
-        assertFalse(Files.exists(crashed));
+        assertTrue(Files.exists(file));
     }
 
     /**
