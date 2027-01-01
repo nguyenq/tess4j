@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,6 +63,33 @@ public class PdfUtilitiesTest {
             result.delete();
         }
         parentDir.delete();
+    }
+
+    /**
+     * Test of convertPdf2Png method in a locale that does not use the digits
+     * 0-9, such as Persian.
+     *
+     * @throws java.io.IOException
+     */
+    @Test
+    public void testConvertPdf2PngInLocaleWithOwnDigits() throws IOException {
+        logger.info("convertPdf2Png in a locale with its own digits");
+        File inputPdfFile = new File(TEST_RESOURCES_DATA_PATH, "multipage-pdf.pdf");
+        Locale defaultLocale = Locale.getDefault();
+        File[] results;
+        try {
+            Locale.setDefault(Locale.forLanguageTag("fa-IR"));
+            results = PdfUtilities.convertPdf2Png(inputPdfFile);
+        } finally {
+            Locale.setDefault(defaultLocale);
+        }
+
+        //clean up
+        for (File result : results) {
+            result.delete();
+            result.getParentFile().delete();
+        }
+        assertEquals(5, results.length);
     }
 
     /**

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.io.RandomAccessReadBufferedFile;
 import org.apache.pdfbox.multipdf.PDFMergerUtility;
@@ -94,7 +95,7 @@ public class PdfBoxUtilities {
                 BufferedImage bim = pdfRenderer.renderImageWithDPI(page, 300, ImageType.RGB);
 
                 // suffix in filename will be used as the file format
-                String filename = String.format("workingimage%04d.png", page + 1);
+                String filename = String.format(Locale.ROOT, "workingimage%04d.png", page + 1);
                 ImageIOUtil.writeImage(bim, new File(imageDir, filename).getAbsolutePath(), 300);
             }
         } catch (IOException ioe) {
